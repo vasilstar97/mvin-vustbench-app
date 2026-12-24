@@ -7,6 +7,13 @@
 			"command": "& './.venv/Scripts/python.exe' -m vustbench_app serve --host 127.0.0.1 --port 8000",
 			"isBackground": true,
 			"problemMatcher": []
+		},
+		{
+			"label": "VUST Bench: frontend",
+			"type": "shell",
+			"command": "npm.cmd --prefix frontend run dev -- --host 127.0.0.1 --strictPort",
+			"isBackground": true,
+			"problemMatcher": []
 		}
 	]
 }

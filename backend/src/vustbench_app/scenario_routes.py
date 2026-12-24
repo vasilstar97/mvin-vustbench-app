@@ -43,6 +43,7 @@ from .scenario_baseline import cached_provision, load_baseline_services
 from .runs import RunStore
 from .settings import Settings
 from .workspaces import MAX_UPLOAD_BYTES, Workspaces, _json, _save
+from . import solution
 
 ROLES = ("buildings", "aggregates", "services", "roads", "assessment", "zones")
 HASH_ID = re.compile(r"[0-9a-f]{64}")
@@ -485,8 +486,18 @@ class ScenarioStore:
     def profile_definition(self):
         return _json(self.settings.configuration("scenario_risk.json"))
 
-    def create_assignment(self, baseline_id, block_ids, generation=False, test_profile=None, management_version=None):
+    def create_assignment(self, baseline_id, block_ids, generation=False, test_profile=None, management_version=None,
+                          solution_task=None):
         base = self.baseline(baseline_id)
+        if solution_task:
+            if generation or test_profile or management_version:
+                raise ValueError("Задание проверки слоёв несовместимо с расчётом критериев.")
+            selected = _block_selection(base.blocks(), sorted(block_ids)).to_crs(4326)
+            task, models = solution.load_task(base.settings, solution_task, list(selected.index))
+            inputs = {"baseline_id": baseline_id, "block_ids": list(selected.index),
+                      "blocks": _geojson(selected), "contour": mapping(union_all(selected.geometry)),
+                      "is_synthetic": base.synthetic, "solution_task": task}
+            return self._save_assignment(inputs, models)
         if generation:
             management_version = management_version or self.profile_definition()["block_evaluation"]["version"]
         if not generation or baseline_id != "city":
@@ -644,12 +655,15 @@ class ScenarioStore:
                 models["risk"]["lineage"]["version"] = "project-links-1"
             validate_links(passport, definitions, models["calculations"])
             inputs["links_version"] = profile["lineage"]["version"]
+        return self._save_assignment(inputs, models, refresh=generation and baseline_id == "city")
+
+    def _save_assignment(self, inputs, models, refresh=False):
         revision = _hash({"assignment": inputs, "models": models})
         folder = self.root / "assignments" / revision
         assignment = {**inputs, "id": revision, "version": revision}
         with self.lock:
             folder.mkdir(parents=True, exist_ok=True)
-            if (generation and baseline_id == "city") or not (folder / "passport.json").is_file():
+            if refresh or not (folder / "passport.json").is_file():
                 _save(folder / "models.json", models)
                 _save(folder / "passport.json", assignment)
         return assignment
@@ -668,6 +682,11 @@ class ScenarioStore:
         assignment = self.read_assignment(assignment_id)
         if assignment["version"] != assignment_version:
             raise ValueError("Версия задания не совпадает с версией паспорта.")
+        if "solution_task" in assignment:
+            if keep_services:
+                raise ValueError("Задание требует отдельный слой сервисов.")
+            models = _json(self.root / "assignments" / assignment_id / "models.json")
+            return solution.evaluate(self.root, assignment, models, name, uploaded, _strict_json, _hash)
         modular = assignment.get("management_version") == "project-3"
         constraints = assignment.get("generation")
         if constraints and assignment.get("building_evaluation") != self.profile_definition()["block_evaluation"]:
@@ -1059,6 +1078,7 @@ class ScenarioStore:
 
 
 class AssignmentRequest(BaseModel):
+    solution_task: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     model_config = ConfigDict(extra="forbid")
     generation: bool = False
     management_version: Literal["project-3"] | None = None
@@ -1109,7 +1129,8 @@ def attach_scenario_routes(app: FastAPI, settings: Settings, workspaces: Workspa
     def create_assignment(body: AssignmentRequest):
         if len(set(body.block_ids)) != len(body.block_ids):
             raise HTTPException(422, "В задании повторяются ID кварталов.")
-        return resolve(store.create_assignment, body.baseline_id, body.block_ids, body.generation, body.test_profile, body.management_version)
+        return resolve(store.create_assignment, body.baseline_id, body.block_ids, body.generation,
+                       body.test_profile, body.management_version, body.solution_task)
 
     @app.get("/api/scenario-assignments/{identifier}", tags=["scenarios"])
     def assignment(identifier: str, download: bool = False):

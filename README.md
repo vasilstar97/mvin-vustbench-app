@@ -4,6 +4,54 @@
 
 Актуальная версия приложения и расчётов для Петербурга находится в [основной ветке](https://github.com/Mvin8/vustbench-app/tree/main).
 
+## Проверка слоёв решения без расчёта критериев
+
+В `POST /api/scenario-assignments` вместе с `baseline_id` и `block_ids` передайте
+`solution_task`: имя серверного файла из `data/solution_tasks/` без расширения.
+Граница берётся из выбранных кварталов. Без этого поля действуют прежние режимы.
+Пример содержимого задания для общей задачи:
+
+```json
+{
+  "profile": "general",
+  "block_ids": ["block:0"],
+  "crs": "EPSG:32636",
+  "fixed": {},
+  "preserved": {},
+  "required_objects": ["buildings"],
+  "full_zoning": true
+}
+```
+
+Проекцию и ID подбирает автор задания. В `fixed` задаются неизменяемые слои,
+в `preserved` только сохраняемые объекты изменяемых слоёв, без заменяемых.
+Оба словаря содержат GeoJSON FeatureCollection по имени слоя в WGS 84.
+Пустой словарь сохраняемых объектов означает, что сохранять нечего.
+Дополнительно можно задать `living_share` и `min_gap` (метры).
+Для неполной исходной зоны укажите `properties.complete: false`.
+
+| profile | Файлы решения | fixed |
+|---|---|---|
+| building-iii | buildings, services | zones, roads |
+| building-iv | buildings, services, roads | zones |
+| general | zones, buildings, services, roads | нет |
+| zoning-v | zones, buildings, services | нет, дороги не выводятся |
+
+Передайте перечисленные файлы в `POST /api/scenarios` (multipart) с
+`assignment_id` и `assignment_version` из паспорта. Пустой слой передаётся явно.
+Ошибка входа возвращает 422 с путями, ошибка конфигурации задания имеет код
+`assignment_configuration`. Обработка синхронная. Ответ и `GET /api/scenarios/{id}`
+содержат `normalized`, `restored`, `checks`, `existing_checks`, статус обработки
+`status` и отдельное заключение `compliance`. Оригиналы хранятся рядом с результатом.
+[Диапазоны зон](config/solution_limits.json) экспериментальные, не являются проверкой ПЗЗ.
+
+Сквозной тест «Застройка III» и полный набор из корня проекта (PowerShell):
+
+```powershell
+& ./.venv/Scripts/python.exe -X utf8 -m pytest backend/tests/test_solution.py::test_correct_floors -q
+& ./.venv/Scripts/python.exe -X utf8 -m pytest packages/vustbench-core/tests backend/tests -q -rsf
+```
+
 ## Запуск
 
 Нужны Docker с Compose и исходные слои в локальном каталоге `data/`. Каталоги `data/`, `synthetic-data/`, `artifacts/` и файлы модели исключены из Git.
