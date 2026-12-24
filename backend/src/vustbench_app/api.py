@@ -59,6 +59,8 @@ def parse_bbox(value: str | None) -> tuple[float, float, float, float] | None:
 
 def create_app(settings: Settings | None = None, datasets: DatasetStore | None = None, *, embedded: bool = False) -> FastAPI:
     settings = settings or Settings.from_env()
+    from .experiments import Experiments
+    experiments = None if embedded else Experiments(settings)
     runs = RunStore(settings.artifacts_dir)
     manager = RunManager(settings, runs)
     workspaces = None if embedded else Workspaces(settings)
@@ -86,6 +88,8 @@ def create_app(settings: Settings | None = None, datasets: DatasetStore | None =
     async def lifespan(_app: FastAPI):
         settings.artifacts_dir.mkdir(parents=True, exist_ok=True)
         runs.recover_interrupted()
+        if experiments:
+            experiments.start()
         if workspaces is not None:
             workspaces.recover()
         task = asyncio.create_task(monitor())
@@ -93,6 +97,8 @@ def create_app(settings: Settings | None = None, datasets: DatasetStore | None =
             yield
         finally:
             task.cancel()
+            if experiments:
+                await asyncio.to_thread(experiments.pool.shutdown)
             with suppress(asyncio.CancelledError):
                 await task
             await asyncio.to_thread(manager.shutdown)
@@ -302,4 +308,6 @@ def create_app(settings: Settings | None = None, datasets: DatasetStore | None =
         response.headers["Location"] = f"/api/runs/{run['id']}"
         return run
 
+    if experiments:
+        experiments.attach(app)
     return app

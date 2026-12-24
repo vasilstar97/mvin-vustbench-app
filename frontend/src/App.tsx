@@ -12,6 +12,25 @@ import type { BlockDetail, City, CityIndicators, Indicator, ScenarioBaseline, Sc
 
 const sidebarWidth = 'clamp(530px, 46vw, 710px)';
 
+export function AppHeader({city=false, scenario, children}: {
+  city?: boolean; scenario?: string; children?: React.ReactNode
+}) {
+  return <Layout.Header className="app-header">
+    <Flex align="center" gap="small" className="workspace-title">
+      <EnvironmentOutlined style={{fontSize:22,color:'#1677ff'}}/>
+      <Typography.Title level={4} className="brand">VUStBench</Typography.Title>
+      <Divider className="header-city" orientation="vertical"/>
+      <Typography.Text className="header-city" ellipsis strong={!!scenario}>
+        {scenario ?? 'Оценка развития территорий'}
+      </Typography.Text>
+    </Flex>
+    <Space>
+      {children}
+      <Button href={city ? '#' : '#city'}>{city ? 'Эксперименты' : 'Сценарии и показатели'}</Button>
+    </Space>
+  </Layout.Header>;
+}
+
 export default function App() {
   const screens=Grid.useBreakpoint();
   const mobile=!screens.lg;
@@ -245,19 +264,11 @@ export default function App() {
   </div>;
 
   return <Layout className="app-layout">
-    <Layout.Header className="app-header">
-      <Flex align="center" gap="small" className="workspace-title">
-        <EnvironmentOutlined style={{fontSize:22,color:'#1677ff'}}/>
-        <Typography.Title level={4} className="brand">VUStBench</Typography.Title>
-        {!mobile && <><Divider orientation="vertical"/>
-          <Typography.Text ellipsis strong={showingScenario}>{scenarioResult?.name ?? 'Оценка развития территорий'}</Typography.Text></>}
-      </Flex>
-      <Space>
+    <AppHeader city scenario={scenarioResult?.name}>
         {showingScenario && <Button type="text" icon={<LogoutOutlined/>} disabled={pending}
           aria-label="Выйти из сценария" onClick={()=>openScenario()}>{mobile?null:'Выйти из сценария'}</Button>}
-        {mobile && <Button type="primary" icon={<BarChartOutlined />} onClick={()=>setDrawerOpen(true)}>{showingScenario?'Оценка':'Сценарии'}</Button>}
-      </Space>
-    </Layout.Header>
+        {mobile && <Button type="primary" icon={<BarChartOutlined />} aria-label={showingScenario?'Оценка':'Сценарии'} onClick={()=>setDrawerOpen(true)}/>}
+    </AppHeader>
     {error && !scenarioMap && <Alert type="error" title={error} action={<Button size="small" onClick={()=>setRetry(value=>value+1)}>Повторить</Button>} />}
     <Layout className="app-body">
       <Layout.Content className="map-content">

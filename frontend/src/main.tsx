@@ -5,12 +5,12 @@ import ruRU from 'antd/locale/ru_RU';
 import 'antd/dist/reset.css';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './styles.css';
-import App from './App';
+import Experiments from './Experiments';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <ConfigProvider locale={ruRU}>
-      <App />
+      <Experiments />
     </ConfigProvider>
   </React.StrictMode>,
 );

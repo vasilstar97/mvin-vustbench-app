@@ -1,3 +1,26 @@
+.experiment-content {
+  overflow: auto;
+  scrollbar-gutter: stable;
+  padding: 24px;
+  background: white;
+}
+.experiment-dashboard {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 24px;
+}
+@media (max-width: 1000px) {
+  .experiment-dashboard { grid-template-columns: minmax(0, 1fr); }
+  .experiment-content { padding: 12px; }
+}
+
+.experiment-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 370px), 1fr));
+  gap: 20px;
+}
+
 html, body, #root {
   margin: 0;
   width: 100%;

@@ -66,7 +66,7 @@ def load_task(settings, identifier, block_ids):
         raise HTTPException(500, {"code": "assignment_configuration", "message": str(exc)}) from exc
 
 
-def evaluate(root, assignment, models, name, uploaded, parse, digest):
+def evaluate(root, assignment, models, name, uploaded, parse, digest, stage=None):
     task = assignment["solution_task"]
     editable = set(task["editable"])
     problems = [{"loc": [role], "msg": "Слой обязателен" if role in editable else "Слой не изменяется"}
@@ -100,9 +100,13 @@ def evaluate(root, assignment, models, name, uploaded, parse, digest):
             if value is not None:
                 restored.append({"objects": [f"roads/{road.get('id', index)}"], "field": field,
                                  "value": value, "source": "geometry" if field == "length_meter" else "zones"})
+    if stage:
+        stage("constraints")
     records, assignments, ambiguous = spatial(normalized, context, boundary, crs, catalog,
                                                task.get("full_zoning", True), task.get("min_gap"))
     checks.extend(records)
+    if stage:
+        stage("indicators")
     checks.extend(metrics(normalized, context, boundary, crs, assignments, ambiguous, models["limits"]))
     current = [item for item in checks if not item.get("existing")]
     failed = any(item["status"] == "failed" and item["severity"] == "violation" for item in current)

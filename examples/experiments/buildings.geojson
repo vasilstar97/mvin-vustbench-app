@@ -1,0 +1,1 @@
+{"type":"FeatureCollection","features":[{"type":"Feature","id":"house","geometry":{"type":"Point","coordinates":[30.3831174,60.0093917]},"properties":{"is_living":true,"footprint_area":2000,"number_of_floors":5,"living_area":8000}}]}

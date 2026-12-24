@@ -1,0 +1,1 @@
+{"type":"FeatureCollection","features":[{"type":"Feature","id":"school","geometry":{"type":"Point","coordinates":[30.3831174,60.0093917]},"properties":{"service_type":"school","area":100,"capacity":10}}]}
