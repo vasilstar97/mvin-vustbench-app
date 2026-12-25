@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 from vustbench_core.solution_input import normalize, _TYPES, _USES
 from .experiment_catalog import TITLES, read
 from .solution import EDITABLE, evaluate
+from . import block_assessment
 
 
 def now():
@@ -145,6 +146,7 @@ class Experiments:
         if self.path.exists():
             self.catalog = read(self.path)
         self.pool = ThreadPoolExecutor(max_workers=2)
+        self.assessments = ThreadPoolExecutor(max_workers=1)
         self.migrate()
         with self.transaction() as db:
             db.execute("""UPDATE jobs SET status='failed',stage=NULL,ended=?,error='Прервано перезапуском'
@@ -191,17 +193,50 @@ class Experiments:
                 result["compliance"] = "not_checked"
             result.update(evaluation_id=identifier, task=task, rules_version=snapshot["rules_version"],
                           schema=snapshot["schema"], spatial_url=f"/api/evaluations/{identifier}/spatial",
-                          indicators=[c for c in checks if c["code"].startswith(("fsi_", "gsi_"))],
-                          criteria=None)
+                          zone_indicators=[c for c in checks if c["code"].startswith(("fsi_", "gsi_"))],
+                          indicators=None, criteria=None, efficiency=None)
             with self.transaction() as db:
-                db.execute("UPDATE jobs SET status='completed',stage=NULL,ended=?,result=?,violations=? WHERE id=?",
-                           (now(), encode(result), count, identifier))
+                db.execute("UPDATE jobs SET stage='indicators',result=?,violations=? WHERE id=?",
+                           (encode(result), count, identifier))
+            self.assessments.submit(self.assess, identifier, snapshot, stage)
+        except Exception as exc:
+            with self.transaction() as db:
+                db.execute("UPDATE jobs SET status='failed',stage=NULL,ended=?,error=? WHERE id=?",
+                           (now(), str(exc), identifier))
+
+    def assess(self, identifier, snapshot, stage):
+        try:
+            with self.transaction() as db:
+                row = db.execute("SELECT result FROM jobs WHERE id=?", (identifier,)).fetchone()
+            if not row:
+                return
+            result = json.loads(row["result"])
+            task = snapshot["task"]
+            if not task.get("block_ids") or not result["normalized"]["buildings"]["features"]:
+                result["assessment_reason"] = "Для project-3 нужны кварталы и проектные здания."
+            else:
+                city = snapshot["city"]
+                if task.get("version") not in city["versions"]:
+                    raise ValueError("Версия города не совпадает с заданием.")
+                for key, expected in city["hashes"].items():
+                    path = self.settings.data_dir / city["layers"][key]
+                    with path.open("rb") as stream:
+                        if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                            raise ValueError(f"Изменилась версия слоя {key}. Обновите каталог.")
+                if (self.settings.data_dir / city["layers"]["blocks"]).resolve() != (
+                        self.settings.data_dir / "blocks.geojson").resolve():
+                    raise ValueError("Город задания не совпадает с моделью расчёта.")
+                result.update(assess_project(self.scenarios, task, result["normalized"], stage))
+            with self.transaction() as db:
+                db.execute("UPDATE jobs SET status='completed',stage=NULL,ended=?,result=? WHERE id=?",
+                           (now(), encode(result), identifier))
         except Exception as exc:
             with self.transaction() as db:
                 db.execute("UPDATE jobs SET status='failed',stage=NULL,ended=?,error=? WHERE id=?",
                            (now(), str(exc), identifier))
 
     def attach(self, app):
+        self.scenarios = app.state.scenarios
         router = APIRouter(prefix="/api", tags=["experiments"])
 
         def lookup(group, key):
@@ -387,7 +422,7 @@ class Experiments:
             norms = read(layer_path(t["city_id"], "norms"))
             validate(t, body.solution, norms)
             limits = read(self.settings.configuration("solution_limits.json"))
-            snapshot = dict(task=t, catalog=norms, limits=limits, schema=solution_schema(task_id),
+            snapshot = dict(task=t, city=lookup("cities", t["city_id"]), catalog=norms, limits=limits, schema=solution_schema(task_id),
                             rules_version=digest([1, norms, limits]))
             identifier = uuid4().hex
             with self.transaction() as db:
@@ -416,7 +451,7 @@ class Experiments:
         def evaluation(evaluation_id: str):
             item = dict(field(evaluation_id, "id,experiment,task,status,stage,created,started,ended,error,violations"))
             url = "/api/evaluations/" + evaluation_id
-            return dict(**item, poll_url=url, result_url=url + "/result" if item["status"] == "completed" else None)
+            return dict(**item, poll_url=url, result_url=url + "/result" if item["violations"] is not None else None)
 
         @router.get("/evaluations/{evaluation_id}/solution")
         def original(evaluation_id: str):
@@ -437,6 +472,29 @@ class Experiments:
                         after={**{k: t["inputs"][k] for k in t["fixed"]}, **result["normalized"]})
 
         app.include_router(router)
+
+
+def assess_project(store, task, normalized, stage):
+    """Project-3 evaluates construction against the original zoning and network."""
+    assignment = store.create_assignment("city", task["block_ids"], generation=True, management_version="project-3")
+    uploaded = {}
+    for role in ("buildings", "services"):
+        features = []
+        for source in (normalized, task["preserved"]):
+            for feature in source.get(role, {}).get("features", []):
+                props = dict(feature["properties"])
+                # The experiment has an explicit service layer; never import nested duplicates.
+                props.pop("services", None)
+                props.pop("building_id", None)
+                features.append(dict(feature, properties=props, id=f"{role}:{len(features)}"))
+        uploaded[role] = encode(dict(type="FeatureCollection", features=features)).encode()
+    scenario = store.calculate(assignment["id"], assignment["version"], task["id"], uploaded,
+                               experiment_stage=stage)
+    stage("criteria")
+    detail = block_assessment.details(store.result_file(scenario["id"]), scenario, "scope:project")
+    return dict(scenario_id=scenario["id"], indicators=detail["indicators"],
+                criteria=scenario["criteria"], efficiency=scenario["scopes"]["assessment"]["row"]["efficiency"],
+                management_version=assignment["management_version"], fixed_for_assessment=["zones", "roads"])
 
 
 if __name__ == "__main__":

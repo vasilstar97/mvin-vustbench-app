@@ -922,6 +922,22 @@ def test_city_project_cache_survives_restart(client, monkeypatch):
     assert client.post("/api/scenario-assignments", json=request).json()["graphs"] != task["graphs"]
 
 
+def test_experiment_assessment(client, monkeypatch):
+    from vustbench_app.experiments import assess_project, encode
+
+    store = client.app.state.scenarios
+    assignment = generation(client)
+    monkeypatch.setattr(store, "create_assignment", lambda *args, **kwargs: assignment)
+    task = dict(id="trial", block_ids=assignment["block_ids"], preserved={})
+    stages = []
+    result = assess_project(store, task, load_files(client, "buildings", "services"), stages.append)
+    assert stages[-1] == "criteria"
+    assert result["indicators"] and "scenario" in result["indicators"][0]
+    assert [row["id"] for row in result["criteria"]] == ["social_damage", "investment"]
+    assert result["efficiency"] is None
+    assert encode(result)
+
+
 def test_block_assessment(client, monkeypatch):
     from vustbench_core import scenario_calculation
 

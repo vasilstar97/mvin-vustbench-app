@@ -99,6 +99,7 @@ def create_app(settings: Settings | None = None, datasets: DatasetStore | None =
             task.cancel()
             if experiments:
                 await asyncio.to_thread(experiments.pool.shutdown)
+                await asyncio.to_thread(experiments.assessments.shutdown)
             with suppress(asyncio.CancelledError):
                 await task
             await asyncio.to_thread(manager.shutdown)

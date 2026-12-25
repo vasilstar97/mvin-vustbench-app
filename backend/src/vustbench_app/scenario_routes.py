@@ -678,7 +678,8 @@ class ScenarioStore:
             raise ValueError("Повреждены данные расчёта кварталов.")
         return path
 
-    def calculate(self, assignment_id, assignment_version, name, uploaded, keep_services=False):
+    def calculate(self, assignment_id, assignment_version, name, uploaded, keep_services=False, *,
+                  experiment_stage=None):
         assignment = self.read_assignment(assignment_id)
         if assignment["version"] != assignment_version:
             raise ValueError("Версия задания не совпадает с версией паспорта.")
@@ -766,7 +767,7 @@ class ScenarioStore:
                     if keep_services:
                         raise ValueError("Сервисы уже заданы в зданиях. Выберите один способ передачи сервисов.")
                     parts["services"] = embedded
-                if "services" in parts:
+                if "services" in parts and experiment_stage is None:
                     check_placement(parts["services"], constraints)
                 if keep_services:
                     parts["keep_services"] = True
@@ -866,6 +867,7 @@ class ScenarioStore:
             evaluation = calculate_scenario(
                 city, selected, contour, specs, models["risk"], models["support"], models["norms"],
                 services, graphs, parts, models["indicators"], pilot_land=pilot_land,
+                on_criteria=(lambda: experiment_stage("criteria")) if experiment_stage else None,
                 cached_totals=cached, service_errors=errors, zoning=zoning,
                 baseline_calculator=bp.project_calculator(assignment["block_ids"], {}, False)
                 if bp and modular else None,

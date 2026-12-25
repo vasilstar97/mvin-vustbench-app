@@ -289,7 +289,7 @@ def _building_layers(before, after, building_inputs, impact_index):
 def calculate_scenario(city, selected, contour, passport, profile, support_model, norms, baseline_services,
                        baseline_graphs, inputs, indicator_definitions, *, is_synthetic, land_evaluator=None,
                        cached_totals=None, baseline_calculator=None, project_calculator=None, service_errors=None, zoning=None, pilot_land=None,
-                       connectivity_evaluator=None):
+                       connectivity_evaluator=None, on_criteria=None):
     blocks = city.blocks
     contour_index = contour.index
     metric_crs = selected.estimate_utm_crs()
@@ -458,6 +458,8 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
                                    reason="Для этой территории нет модели стоимости земли."))
             _, components, _ = _capitalization(profile["spb_investment"]["inputs"], capitalization)
             capitalization["components"] = components
+        if on_criteria:
+            on_criteria()
         comparison, sources, facts, scopes = block_comparison(
             support_model, pilot, support_ids, blocks.index, provisions, activities, selected.index,
             before.groupby("block_id").population.sum(), scenario_population=after.groupby("block_id").population.sum(),

@@ -62,6 +62,45 @@ def wait(client, url):
     pytest.fail("timeout")
 
 
+def test_partial_report_during_assessment(tmp_path, monkeypatch):
+    from threading import Event
+
+    settings = Settings(tmp_path, tmp_path, config_dir=Path(__file__).parents[2] / "config")
+    (tmp_path / "norms.json").write_text("[]")
+    zone = feature(box(345000, 6655000, 345100, 6655100), land_use="residential")
+    city = dict(id="a", versions=["1"], hashes={}, layers={"norms": "norms.json", "blocks": "blocks.geojson"})
+    task = dict(id="a", city_id="a", version="1", block_ids=["block:0"], profile="building-iii",
+                editable=["buildings", "services"], boundary=zone["geometry"], crs=32636,
+                fixed=["zones", "roads"], preserved={}, inputs=dict(zones=collection(zone), roads=collection()),
+                parameters={})
+    (tmp_path / "experiment_catalog.json").write_text(json.dumps(dict(tasks={"a": task}, cities={"a": city})))
+    entered, release = Event(), Event()
+
+    def assess(store, task, layers, stage):
+        stage("criteria")
+        entered.set()
+        assert release.wait(5)
+        return dict(criteria=[dict(value=.2)], indicators=[dict(scenario=.8)], efficiency=.8)
+
+    monkeypatch.setattr(experiments, "assess_project", assess)
+    with TestClient(create_app(settings)) as c:
+        eid = c.post("/api/experiments", json=dict(name="trial", task_ids=["a"])).json()["id"]
+        building = feature(box(345010, 6655010, 345050, 6655060), number_of_floors=16,
+                           is_living=True, living_area=8000)
+        url = c.post(f"/api/experiments/{eid}/tasks/a/evaluations", json={
+            "solution": dict(services=collection(), buildings=collection(building))}).json()["poll_url"]
+        try:
+            assert entered.wait(5)
+            job = c.get(url).json()
+            assert job["stage"] == "criteria" and job["status"] == "running"
+            assert c.get(job["result_url"]).json()["compliance"] == "failed"
+        finally:
+            release.set()
+        result = c.get(wait(c, url)["result_url"]).json()
+        assert result["criteria"][0]["value"] == .2 and result["indicators"][0]["scenario"] == .8
+        assert result["compliance"] == "failed"
+
+
 def test_lifecycle(tmp_path, monkeypatch):
     settings = Settings(tmp_path, tmp_path, config_dir=Path(__file__).parents[2] / "config")
     (tmp_path / "norms.json").write_text("[]")

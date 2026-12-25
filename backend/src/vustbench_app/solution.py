@@ -105,8 +105,6 @@ def evaluate(root, assignment, models, name, uploaded, parse, digest, stage=None
     records, assignments, ambiguous = spatial(normalized, context, boundary, crs, catalog,
                                                task.get("full_zoning", True), task.get("min_gap"))
     checks.extend(records)
-    if stage:
-        stage("indicators")
     checks.extend(metrics(normalized, context, boundary, crs, assignments, ambiguous, models["limits"]))
     current = [item for item in checks if not item.get("existing")]
     failed = any(item["status"] == "failed" and item["severity"] == "violation" for item in current)

@@ -72,6 +72,10 @@ type Check = {
   severity: string;
 };
 type Report = {
+  assessment_reason?: string;
+  efficiency?: number | null;
+  criteria?: { id: string; name: string; value: number | null }[] | null;
+  indicators?: { id: string; name: string; unit: string; baseline: number | null; scenario: number | null; delta: number | null }[] | null;
   task: Task;
   normalized: Layers;
   checks: Check[];
@@ -414,7 +418,7 @@ function Trial({
     setReport(undefined);
     setFocus([]);
     setAfter(false);
-    if (job?.status === 'completed')
+    if (job && (job.status === 'completed' || job.violations != null))
       request<Report>('/api/evaluations/' + job.id + '/result')
         .then((r) => {
           if (live) {
@@ -426,7 +430,7 @@ function Trial({
     return () => {
       live = false;
     };
-  }, [job?.id, job?.status]);
+  }, [job?.id, job?.status, job?.violations]);
   const open = (id: string) => {
     location.hash = [experiment, task.id, id].join('/');
   };
@@ -563,7 +567,23 @@ function Trial({
       </div>
       {report && (
         <>
-          <Typography.Title level={4}>Проверки и показатели</Typography.Title>
+          {report.assessment_reason && <Alert type="warning" message={report.assessment_reason} />}
+          {report.criteria && <>
+            <Typography.Title level={4}>Критерии</Typography.Title>
+            <Table size="small" rowKey="id" pagination={false}
+              dataSource={[{ id: 'efficiency', name: 'Эффективность', value: report.efficiency }, ...report.criteria]}
+              columns={[{ title: 'Название', dataIndex: 'name' }, { title: 'Значение', dataIndex: 'value', render: show }]} />
+          </>}
+          {report.indicators && <>
+            <Typography.Title level={4}>Показатели участка</Typography.Title>
+            <Table size="small" rowKey="id" dataSource={report.indicators} columns={[
+              { title: 'Показатель', dataIndex: 'name' }, { title: 'Ед.', dataIndex: 'unit' },
+              { title: 'Было', dataIndex: 'baseline', render: show },
+              { title: 'Стало', dataIndex: 'scenario', render: show },
+              { title: 'Изменение', dataIndex: 'delta', render: show },
+            ]} />
+          </>}
+          <Typography.Title level={4}>Проверки ограничений</Typography.Title>
           <Table<Check>
             size="small"
             rowKey={(_, i) => String(i)}
