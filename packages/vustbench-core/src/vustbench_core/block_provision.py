@@ -161,7 +161,8 @@ def competitive_counts(population, capacity, matrix, norm, *, project_ids=(), co
 
 
 def scenario_counts(buildings, layers, norms, graph, blocks, contour, *, compute=None, base_graph=True,
-                    missing_reason=None, service_errors=None, block_inputs=None, project_ids=(), providers=None):
+                    missing_reason=None, service_errors=None, block_inputs=None, project_ids=(), providers=None,
+                    on_counts=None):
     """Тот же расчёт для всего города и контрольного задания, с последующим отбором."""
     from .scenario_impact import aggregate_services
 
@@ -200,6 +201,8 @@ def scenario_counts(buildings, layers, norms, graph, blocks, contour, *, compute
                 providers[kind] = sites
         except (ValueError, KeyError) as exc:
             reasons[kind] = str(exc)
+        if on_counts and kind in counts:
+            on_counts(kind, counts[kind])
     if block_inputs is not None:
         block_inputs.update(counts)
     return *aggregate_services(counts, contour, reasons), reasons

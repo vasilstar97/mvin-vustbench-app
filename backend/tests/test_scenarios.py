@@ -930,7 +930,18 @@ def test_experiment_assessment(client, monkeypatch):
     monkeypatch.setattr(store, "create_assignment", lambda *args, **kwargs: assignment)
     task = dict(id="trial", block_ids=assignment["block_ids"], preserved={})
     stages = []
-    result = assess_project(store, task, load_files(client, "buildings", "services"), stages.append)
+    from copy import deepcopy
+    snapshots = []
+    result = assess_project(store, task, load_files(client, "buildings", "services"), stages.append,
+                            lambda rows: snapshots.append(deepcopy(rows)))
+    assert len(snapshots) > 1
+    assert all(row["pending"] == ["baseline", "scenario"] for row in snapshots[0])
+    final = {r["id"]: r for r in result["indicators"]}
+    for row in snapshots[-1]:
+        for side in ("baseline", "scenario"):
+            if side not in row["pending"]:
+                expected = final[row["id"]][side]
+                assert row[side] == (pytest.approx(expected) if expected is not None else None)
     assert stages[-1] == "criteria"
     assert result["indicators"] and "scenario" in result["indicators"][0]
     assert [row["id"] for row in result["criteria"]] == ["social_damage", "investment"]

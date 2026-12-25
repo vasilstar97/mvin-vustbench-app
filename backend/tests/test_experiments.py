@@ -76,7 +76,8 @@ def test_partial_report_during_assessment(tmp_path, monkeypatch):
     (tmp_path / "experiment_catalog.json").write_text(json.dumps(dict(tasks={"a": task}, cities={"a": city})))
     entered, release = Event(), Event()
 
-    def assess(store, task, layers, stage):
+    def assess(store, task, layers, stage, publish):
+        publish([dict(id="school", baseline=0, scenario=None, pending=["scenario"])])
         stage("criteria")
         entered.set()
         assert release.wait(5)
@@ -93,6 +94,10 @@ def test_partial_report_during_assessment(tmp_path, monkeypatch):
             assert entered.wait(5)
             job = c.get(url).json()
             assert job["stage"] == "criteria" and job["status"] == "running"
+            assert job["revision"] == 1
+            assert c.get(job["result_url"]).json()["indicators"][0]["baseline"] == 0
+            assert c.post(f"/api/experiments/{eid}/tasks/a/evaluations", json={
+                "solution": dict(services=collection(), buildings=collection(building))}).status_code == 409
             assert c.get(job["result_url"]).json()["compliance"] == "failed"
         finally:
             release.set()
@@ -130,29 +135,35 @@ def test_lifecycle(tmp_path, monkeypatch):
             response = c.post(path, json=body(n))
             assert response.status_code == 202, response.text
             return response.json()["poll_url"]
-        with ThreadPoolExecutor(3) as pool:
-            first, second, repeat = pool.map(send, [16, 5, 16])
-        assert first == repeat != second
+        with ThreadPoolExecutor(2) as pool:
+            first, repeat = pool.map(send, [16, 16])
+        assert first == repeat
         assert c.post(path, json=dict(body(5), client_request_id="16")).status_code == 409
         assert c.patch(one, json=dict(task_ids=["a"])).status_code == 409
-        for url, fsi, status in [(first, 3.2, "failed"), (second, 1, "passed")]:
+        for floors, fsi, status in [(16, 3.2, "failed"), (5, 1, "passed")]:
+            url = send(floors)
             job = wait(c, url)
             assert job["status"] == "completed", job
             report = c.get(url + "/result").json()
             check = next(x for x in report["checks"] if x["code"] == "fsi_max")
             assert check["actual"] == pytest.approx(fsi) and check["status"] == status
+        second = url
+        assert c.get(first).status_code == 404
+        assert c.post(path, json=bad).status_code == 422
+        assert c.get(second + "/result").status_code == 200
+        assert c.get(one).json()["completed"] == 1
         assert c.get(two).json()["completed"] == 0
         assert c.get(two + "/tasks/a/evaluations").json() == []
         monkeypatch.setattr(experiments, "evaluate", lambda *args: 1 / 0)
         assert wait(c, send(8))["status"] == "failed"
-        assert c.get(one).json()["completed"] == 1
+        assert c.get(one).json()["completed"] == 0
         assert c.get(one).json()["tasks"][0]["latest"]["violations"] is None
     with sqlite3.connect(tmp_path / "experiments.sqlite") as db:
         db.execute("UPDATE jobs SET status='running' WHERE status='failed'")
     with TestClient(create_app(settings)) as c:
         assert c.get(one).json()["tasks"][0]["latest"]["error"] == "Прервано перезапуском"
-        assert c.get(first + "/result").json()["evaluation_id"] == first.rsplit("/", 1)[1]
-        assert len(c.get(path).json()) == 3
+        assert c.get(second + "/result").status_code == 404
+        assert len(c.get(path).json()) == 1
         assert c.delete(one).status_code == 204
         assert c.get(one).status_code == 404
         assert c.get(first + "/solution").status_code == 404

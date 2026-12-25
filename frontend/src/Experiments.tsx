@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Alert,
+  Dropdown,
+  Tabs,
   Breadcrumb,
   Card,
   Empty,
@@ -19,6 +21,7 @@ import {
   Tag,
   Typography,
 } from 'antd';
+import { CheckOutlined, DownloadOutlined, UploadOutlined } from '@ant-design/icons';
 import { LngLatBounds, Map as LibreMap, NavigationControl } from 'maplibre-gl';
 import type { FeatureCollection, Geometry } from 'geojson';
 import App, { AppHeader } from './App';
@@ -41,6 +44,7 @@ type Task = {
   inputs_url: string;
 };
 type Job = {
+  revision?: number;
   id: string;
   status: string;
   stage: string;
@@ -75,7 +79,17 @@ type Report = {
   assessment_reason?: string;
   efficiency?: number | null;
   criteria?: { id: string; name: string; value: number | null }[] | null;
-  indicators?: { id: string; name: string; unit: string; baseline: number | null; scenario: number | null; delta: number | null }[] | null;
+  indicators?:
+    | {
+        pending?: ('baseline' | 'scenario')[];
+        id: string;
+        name: string;
+        unit: string;
+        baseline: number | null;
+        scenario: number | null;
+        delta: number | null;
+      }[]
+    | null;
   task: Task;
   normalized: Layers;
   checks: Check[];
@@ -232,7 +246,7 @@ function MapPanel({ areas, layers, focus }: { areas: Geometry[]; layers?: Layers
     }
     if (!bounds.isEmpty()) m.fitBounds(bounds, { padding: 35, maxZoom: 18, duration: 0 });
   }, [snapshot, ready]);
-  return <div ref={host} style={{ height: '100%', minHeight: 280 }} />;
+  return <div ref={host} className="experiment-map" />;
 }
 
 function Editor({
@@ -246,7 +260,14 @@ function Editor({
 }) {
   const [name, setName] = useState(item.name ?? '');
   const [description, setDescription] = useState(item.description ?? '');
-  const [metadata, setMetadata] = useState(JSON.stringify(item.metadata ?? {}));
+  const [metadata, setMetadata] = useState(() =>
+    Object.entries(item.metadata ?? {}).map(([key, value]) => ({
+      id: crypto.randomUUID(),
+      key,
+      value: typeof value === 'string' ? value : JSON.stringify(value),
+      json: typeof value !== 'string',
+    })),
+  );
   const [ids, setIds] = useState(item.task_ids ?? []);
   const [city, setCity] = useState<string>();
   const [profile, setProfile] = useState<string>();
@@ -255,7 +276,18 @@ function Editor({
   const filtered = tasks.filter((t) => (!city || t.city_id === city) && (!profile || t.profile === profile));
   async function save() {
     try {
-      const data = { name, description, metadata: JSON.parse(metadata || '{}'), task_ids: ids };
+      const entries = metadata.filter((row) => row.key.trim() || row.value);
+      if (entries.some((row) => !row.key.trim())) throw new Error('Укажите ключ для каждого значения');
+      if (new Set(entries.map((row) => row.key.trim())).size !== entries.length)
+        throw new Error('Ключи не должны повторяться');
+      const data = {
+        name,
+        description,
+        metadata: Object.fromEntries(
+          entries.map((row) => [row.key.trim(), row.json ? JSON.parse(row.value) : row.value]),
+        ),
+        task_ids: ids,
+      };
       close(
         await request<Experiment>(
           item.id ? '/api/experiments/' + item.id : '/api/experiments',
@@ -284,10 +316,39 @@ function Editor({
           value={description}
           onChange={(e) => setDescription(e.target.value)}
         />
-        <label>
-          Метаданные JSON
-          <Input value={metadata} onChange={(e) => setMetadata(e.target.value)} />
-        </label>
+        <Flex align="center" justify="space-between">
+          <Typography.Text strong>Метаданные</Typography.Text>
+          <Button
+            onClick={() =>
+              setMetadata([...metadata, { id: crypto.randomUUID(), key: '', value: '', json: false }])
+            }
+          >
+            Добавить поле
+          </Button>
+        </Flex>
+        {metadata.map((row) => {
+          const update = (change: Partial<typeof row>) =>
+            setMetadata(metadata.map((r) => (r.id === row.id ? { ...r, ...change } : r)));
+          return (
+            <Flex gap={8} key={row.id}>
+              <Input placeholder="Ключ" value={row.key} onChange={(e) => update({ key: e.target.value })} />
+              <Input
+                placeholder="Значение"
+                value={row.value}
+                onChange={(e) => update({ value: e.target.value })}
+              />
+              <Select
+                aria-label="Тип значения"
+                value={row.json ? 'JSON' : 'Текст'}
+                options={[{ value: 'Текст' }, { value: 'JSON' }]}
+                onChange={(v) => update({ json: v === 'JSON' })}
+              />
+              <Button danger onClick={() => setMetadata(metadata.filter((r) => r.id !== row.id))}>
+                Удалить
+              </Button>
+            </Flex>
+          );
+        })}
         {!locked && (
           <Space wrap>
             <Select
@@ -349,16 +410,15 @@ function Editor({
 function Trial({
   task,
   experiment,
-  jobId,
   refresh,
 }: {
   task: Task;
   experiment: string;
-  jobId?: string;
+
   refresh: () => void;
 }) {
   const url = '/api/experiments/' + experiment + '/tasks/' + task.id + '/evaluations';
-  const [history, setHistory] = useState<Job[]>([]);
+  const [job, setJob] = useState<Job>();
   const [inputs, setInputs] = useState<Layers>({});
   const [links, setLinks] = useState<{ id: string; url: string }[]>([]);
   const [report, setReport] = useState<Report>();
@@ -370,7 +430,6 @@ function Trial({
   const [hidden, setHidden] = useState<string[]>([]);
   const [focus, setFocus] = useState<string[]>([]);
   const [revision, setRevision] = useState(0);
-  const job = history.find((j) => j.id === jobId) ?? (!jobId ? history[0] : undefined);
   useEffect(() => {
     let live = true;
     request<typeof links>(task.inputs_url)
@@ -393,11 +452,16 @@ function Trial({
   useEffect(() => {
     let live = true,
       timer: number;
+    let legacyPoll = 0;
     async function poll() {
       try {
         const list = await request<Job[]>(url);
         if (!live) return;
-        setHistory(list);
+        const latest = list[0];
+        if (latest?.status === 'running' && latest.revision == null) {
+          latest.revision = Math.floor(legacyPoll++ / 10);
+        }
+        setJob(latest);
         if (list.some((j) => ['running', 'queued'].includes(j.status))) timer = window.setTimeout(poll, 1200);
         else {
           refresh();
@@ -412,28 +476,28 @@ function Trial({
       live = false;
       clearTimeout(timer);
     };
-  }, [url, revision, jobId]);
+  }, [url, revision]);
   useEffect(() => {
-    let live = true;
     setReport(undefined);
     setFocus([]);
     setAfter(false);
+  }, [job?.id]);
+  useEffect(() => {
+    let live = true;
     if (job && (job.status === 'completed' || job.violations != null))
       request<Report>('/api/evaluations/' + job.id + '/result')
         .then((r) => {
           if (live) {
             setReport(r);
-            setAfter(true);
+            if (!report) setAfter(true);
           }
         })
-        .catch((e) => setError(String(e)));
+        .catch((e) => { if (live) setError(String(e)); });
     return () => {
       live = false;
     };
-  }, [job?.id, job?.status, job?.violations]);
-  const open = (id: string) => {
-    location.hash = [experiment, task.id, id].join('/');
-  };
+  }, [job?.id, job?.status, job?.violations, job?.revision]);
+
   const key = useRef(crypto.randomUUID());
   async function submit() {
     setBusy(true);
@@ -454,7 +518,9 @@ function Trial({
       if (errors.length) throw errors;
       const result = await request<Job>(url, 'POST', { solution, client_request_id: key.current });
       key.current = crypto.randomUUID();
-      open(result.id);
+      setJob(result);
+      setFiles({});
+      window.history.replaceState(null, '', '#' + experiment + '/' + task.id);
       setRevision((n) => n + 1);
       refresh();
     } catch (e) {
@@ -470,183 +536,314 @@ function Trial({
     after && report
       ? { ...Object.fromEntries(current.fixed.map((k) => [k, before[k]!])), ...report.normalized }
       : before;
+  const active = !!job && ['running', 'queued'].includes(job.status);
+  const pending = <Tag color="processing">В процессе</Tag>;
+  const indicators = report?.indicators;
+  const ready = indicators?.filter(row => !row.pending?.length).length ?? 0;
+  const empty = <Empty description={job ? status(job) : 'Загрузите решение'} />;
+  const layerKeys = ['zones', 'buildings', 'services', 'roads'];
+  const downloads = (spatial: boolean) =>
+    links
+      .filter((l) => layerKeys.includes(l.id) === spatial)
+      .map((l) => ({
+        key: l.id,
+        label: (
+          <a download={l.id + '.json'} href={l.url}>
+            {label(l.id)}
+          </a>
+        ),
+      }));
   return (
-    <Flex vertical gap={16}>
-      <div className="experiment-grid">
-        <Flex vertical gap={12}>
-          {task.description}
-          <Space wrap>
-            {links.map((l) => (
-              <a key={l.id} download={l.id + '.json'} href={l.url}>
-                {label(l.id)}
-              </a>
-            ))}
-            <a download="schema.json" href={task.schema_url}>
-              Схема решения
-            </a>
-          </Space>
-          {task.editable.map((layer) => (
-            <Flex vertical key={layer}>
-              <Upload
-                maxCount={1}
-                beforeUpload={() => false}
-                accept=".json,.geojson"
-                onChange={({ fileList }) => {
-                  key.current = crypto.randomUUID();
-                  const next = { ...files };
-                  const file = fileList[0]?.originFileObj;
-                  if (file) next[layer] = file;
-                  else delete next[layer];
-                  setFiles(next);
-                  setIssues(issues.filter((p) => p.layer !== layer));
+    <div className="task-columns">
+      <Flex vertical gap={12} className="task-left">
+        <div className="task-map">
+          <Flex vertical gap={8} style={{ height: '100%' }}>
+            {report && (
+              <Segmented
+                options={['Исходное состояние', 'Проект']}
+                value={after ? 'Проект' : 'Исходное состояние'}
+                onChange={(v) => {
+                  setAfter(v === 'Проект');
+                  setFocus([]);
                 }}
-              >
-                <Button>Загрузить: {label(layer)}</Button>
-              </Upload>
-              {issues
-                .filter((p) => p.layer === layer)
-                .map((p, i) => (
-                  <Typography.Text type="danger" key={i}>
-                    {p.path.join('.')} {p.message}
-                  </Typography.Text>
+              />
+            )}
+            <Flex wrap gap={8}>
+              {layerKeys
+                .filter((k) => layers[k])
+                .map((k) => (
+                  <Checkbox
+                    key={k}
+                    checked={!hidden.includes(k)}
+                    onChange={(e) =>
+                      setHidden(e.target.checked ? hidden.filter((x) => x !== k) : [...hidden, k])
+                    }
+                  >
+                    {label(k)}
+                  </Checkbox>
                 ))}
             </Flex>
-          ))}
-          <Button type="primary" loading={busy} onClick={submit}>
-            Отправить решение
-          </Button>
-          {error && <Alert type="error" message={error} />}
-          {history.length > 0 && (
-            <>
-              <Select
-                aria-label="История попыток"
-                value={job?.id}
-                onChange={open}
-                options={history.map((j, i) => ({
-                  value: j.id,
-                  label: '#' + (history.length - i) + ' · ' + date(j.created) + ' · ' + status(j),
-                }))}
-              />
-              {job && (
-                <a download="solution.json" href={'/api/evaluations/' + job.id + '/solution'}>
-                  Скачать решение
-                </a>
-              )}
-              {job?.error && <Alert type="error" message={job.error} />}
-            </>
-          )}
-        </Flex>
-        <Flex vertical gap={8}>
-          {report && (
-            <Segmented
-              options={['Исходное состояние', 'Проект']}
-              value={after ? 'Проект' : 'Исходное состояние'}
-              onChange={(v) => {
-                setAfter(v === 'Проект');
-                setFocus([]);
-              }}
+            <MapPanel
+              areas={[current.boundary]}
+              layers={Object.fromEntries(Object.entries(layers).filter(([k]) => !hidden.includes(k)))}
+              focus={focus}
             />
-          )}
-          <Space wrap>
-            {Object.keys(layers).map((k) => (
-              <Checkbox
-                key={k}
-                checked={!hidden.includes(k)}
-                onChange={(e) => setHidden(e.target.checked ? hidden.filter((x) => x !== k) : [...hidden, k])}
+          </Flex>
+        </div>
+        <Card
+          size="small"
+          title="Исходные данные"
+          extra={
+            <Dropdown
+              trigger={['click']}
+              menu={{
+                items: [
+                  {
+                    type: 'group',
+                    key: 'common',
+                    label: 'Задание',
+                    children: [
+                      ...downloads(false),
+                      {
+                        key: 'schema',
+                        label: (
+                          <a download="schema.json" href={task.schema_url}>
+                            Схема решения
+                          </a>
+                        ),
+                      },
+                    ],
+                  },
+                  { type: 'divider' },
+                  { type: 'group', key: 'spatial', label: 'Слои территории', children: downloads(true) },
+                ],
+              }}
+            >
+              <Button size="small" icon={<DownloadOutlined />}>
+                Скачать
+              </Button>
+            </Dropdown>
+          }
+        >
+          <Typography.Text>{task.description}</Typography.Text>
+        </Card>
+        <Card
+          size="small"
+          title="Решение"
+          extra={
+            job && (
+              <Button
+                size="small"
+                icon={<DownloadOutlined />}
+                download="solution.json"
+                href={'/api/evaluations/' + job.id + '/solution'}
               >
-                {label(k)}
-              </Checkbox>
-            ))}
-          </Space>
-          <MapPanel
-            areas={[current.boundary]}
-            layers={Object.fromEntries(Object.entries(layers).filter(([k]) => !hidden.includes(k)))}
-            focus={focus}
-          />
-        </Flex>
-      </div>
-      {report && (
-        <>
-          {report.assessment_reason && <Alert type="warning" message={report.assessment_reason} />}
-          {report.criteria && <>
-            <Typography.Title level={4}>Критерии</Typography.Title>
-            <Table size="small" rowKey="id" pagination={false}
-              dataSource={[{ id: 'efficiency', name: 'Эффективность', value: report.efficiency }, ...report.criteria]}
-              columns={[{ title: 'Название', dataIndex: 'name' }, { title: 'Значение', dataIndex: 'value', render: show }]} />
-          </>}
-          {report.indicators && <>
-            <Typography.Title level={4}>Показатели участка</Typography.Title>
-            <Table size="small" rowKey="id" dataSource={report.indicators} columns={[
-              { title: 'Показатель', dataIndex: 'name' }, { title: 'Ед.', dataIndex: 'unit' },
-              { title: 'Было', dataIndex: 'baseline', render: show },
-              { title: 'Стало', dataIndex: 'scenario', render: show },
-              { title: 'Изменение', dataIndex: 'delta', render: show },
-            ]} />
-          </>}
-          <Typography.Title level={4}>Проверки ограничений</Typography.Title>
-          <Table<Check>
-            size="small"
-            rowKey={(_, i) => String(i)}
-            dataSource={[...report.checks, ...report.existing_checks]}
-            onRow={(c) => ({
-              onClick: () => {
-                setAfter(true);
-                setHidden([]);
-                setFocus(c.objects);
-                document.querySelector('.experiment-grid')?.scrollIntoView();
-              },
-            })}
-            columns={[
-              {
-                title: 'Проверка',
-                render: (_, c) => (
+                Скачать
+              </Button>
+            )
+          }
+        >
+          <Flex vertical gap={10}>
+            <div className="task-uploads">
+              {layerKeys.map((layer) => (
+                <Flex vertical key={layer}>
+                  <Upload
+                    disabled={!task.editable.includes(layer) || busy}
+                    key={revision}
+                    maxCount={1}
+                    beforeUpload={() => false}
+                    accept=".json,.geojson"
+                    onChange={({ fileList }) => {
+                      key.current = crypto.randomUUID();
+                      const next = { ...files };
+                      const file = fileList[0]?.originFileObj;
+                      if (file) next[layer] = file;
+                      else delete next[layer];
+                      setFiles(next);
+                      setIssues(issues.filter((p) => p.layer !== layer));
+                    }}
+                  >
+                    <Button
+                      block
+                      disabled={!task.editable.includes(layer) || busy}
+                      icon={files[layer] ? <CheckOutlined /> : <UploadOutlined />}
+                    >
+                      {label(layer)}
+                    </Button>
+                  </Upload>
+                  {issues
+                    .filter((p) => p.layer === layer)
+                    .map((p, i) => (
+                      <Typography.Text type="danger" key={i}>
+                        {p.path.join('.')} {p.message}
+                      </Typography.Text>
+                    ))}
+                </Flex>
+              ))}
+            </div>
+            <Flex wrap align="center" justify="space-between" gap={8}>
+              <Typography.Text type="secondary">
+                {job ? date(job.created) + ' · ' + status(job) : 'Ожидает решения'}
+              </Typography.Text>
+              <Popconfirm
+                title="Заменить текущее решение?"
+                description="Предыдущий отчёт будет удалён."
+                disabled={!job || active}
+                onConfirm={submit}
+                okText="Заменить"
+              >
+                <Button type="primary" disabled={active} loading={busy} onClick={job ? undefined : submit}>
+                  {job ? 'Заменить решение' : 'Отправить решение'}
+                </Button>
+              </Popconfirm>
+            </Flex>
+            {error && <Alert type="error" message={error} />}
+            {job?.error && <Alert type="error" message={job.error} />}
+          </Flex>
+        </Card>
+      </Flex>
+      <Tabs
+        items={[
+          {
+            key: 'checks',
+            label: 'Ограничения',
+            children: report ? (
+              <Flex vertical gap={12}>
+                {' '}
+                <Table<Check>
+                  size="small"
+                  rowKey={(_, i) => String(i)}
+                  dataSource={[...report.checks, ...report.existing_checks]}
+                  onRow={(c) => ({
+                    onClick: () => {
+                      setAfter(true);
+                      setHidden([]);
+                      setFocus(c.objects);
+                      if (window.innerWidth <= 900) document.querySelector('.task-map')?.scrollIntoView();
+                    },
+                  })}
+                  columns={[
+                    {
+                      title: 'Проверка',
+                      render: (_, c) => (
+                        <>
+                          {c.code} · {c.message}
+                        </>
+                      ),
+                    },
+                    {
+                      title: 'Статус',
+                      filters: ['failed', 'passed', 'not_checked', 'not_applicable'].map((value) => ({
+                        value,
+                        text: value === 'failed' ? 'Не пройдено' : label(value),
+                      })),
+                      onFilter: (v, c) => c.status === v,
+                      render: (_, c) =>
+                        c.status === 'failed' ? (
+                          <Tag color={c.severity === 'warning' ? 'orange' : 'red'}>
+                            {c.severity === 'warning' ? 'Предупреждение' : 'Нарушение'}
+                          </Tag>
+                        ) : (
+                          label(c.status)
+                        ),
+                    },
+                    { title: 'Значение', render: (_, c) => show(c.actual) + ' ' + (c.unit ?? '') },
+                    { title: 'Порог', render: (_, c) => show(c.threshold) },
+                    { title: 'Объекты', render: (_, c) => c.objects.join(', ') },
+                  ]}
+                />
+              </Flex>
+            ) : (
+              empty
+            ),
+          },
+          {
+            key: 'attributes',
+            label: 'Атрибуты',
+            children: report ? (
+              <Flex vertical gap={12}>
+                <Typography.Title level={4}>Восстановленные атрибуты</Typography.Title>
+                <Table
+                  size="small"
+                  rowKey={(_, i) => String(i)}
+                  dataSource={report.restored}
+                  columns={[
+                    { title: 'Объекты', dataIndex: 'objects' },
+                    { title: 'Поле', dataIndex: 'field' },
+                    { title: 'Значение', dataIndex: 'value', render: show },
+                    { title: 'Источник', dataIndex: 'source' },
+                  ]}
+                />
+              </Flex>
+            ) : (
+              empty
+            ),
+          },
+          {
+            key: 'metrics',
+            label: 'Показатели',
+            children: report ? (
+              <Flex vertical gap={12}>
+                {' '}
+                {report.assessment_reason && <Alert type="warning" message={report.assessment_reason} />}
+                {report.criteria && (
                   <>
-                    {c.code} · {c.message}
+                    <Typography.Title level={4}>Критерии</Typography.Title>
+                    <Table
+                      size="small"
+                      rowKey="id"
+                      pagination={false}
+                      dataSource={[
+                        { id: 'efficiency', name: 'Эффективность', value: report.efficiency },
+                        ...report.criteria,
+                      ]}
+                      columns={[
+                        { title: 'Название', dataIndex: 'name' },
+                        { title: 'Значение', dataIndex: 'value', render: show },
+                      ]}
+                    />
                   </>
-                ),
-              },
-              {
-                title: 'Статус',
-                filters: ['failed', 'passed', 'not_checked', 'not_applicable'].map((value) => ({
-                  value,
-                  text: value === 'failed' ? 'Не пройдено' : label(value),
-                })),
-                onFilter: (v, c) => c.status === v,
-                render: (_, c) =>
-                  c.status === 'failed' ? (
-                    <Tag color={c.severity === 'warning' ? 'orange' : 'red'}>
-                      {c.severity === 'warning' ? 'Предупреждение' : 'Нарушение'}
-                    </Tag>
-                  ) : (
-                    label(c.status)
-                  ),
-              },
-              { title: 'Значение', render: (_, c) => show(c.actual) + ' ' + (c.unit ?? '') },
-              { title: 'Порог', render: (_, c) => show(c.threshold) },
-              { title: 'Объекты', render: (_, c) => c.objects.join(', ') },
-            ]}
-          />
-          <Typography.Title level={4}>Восстановленные атрибуты</Typography.Title>
-          <Table
-            size="small"
-            rowKey={(_, i) => String(i)}
-            dataSource={report.restored}
-            columns={[
-              { title: 'Объекты', dataIndex: 'objects' },
-              { title: 'Поле', dataIndex: 'field' },
-              { title: 'Значение', dataIndex: 'value', render: show },
-              { title: 'Источник', dataIndex: 'source' },
-            ]}
-          />
-        </>
-      )}
-    </Flex>
+                )}
+                {indicators && (
+                  <>
+                    <Flex align="center" justify="space-between" wrap>
+                      <Typography.Title level={4}>Показатели участка</Typography.Title>
+                      {active && <Typography.Text>Обработано: {ready} из {indicators.length}</Typography.Text>}
+                    </Flex>
+                    <Table
+                      size="small"
+                      rowKey="id"
+                      dataSource={active ? [...indicators].sort((a,b) =>
+                        (a.pending?.length ?? 0) - (b.pending?.length ?? 0)) : indicators}
+                      columns={[
+                        { title: 'Показатель', dataIndex: 'name' },
+                        { title: 'Ед.', dataIndex: 'unit' },
+                        { title: 'Было', dataIndex: 'baseline', render: (v,r) =>
+                          active && r.pending?.includes('baseline') ? pending : show(v) },
+                        { title: 'Стало', dataIndex: 'scenario', render: (v,r) =>
+                          active && r.pending?.includes('scenario') ? pending : show(v) },
+                        { title: 'Изменение', dataIndex: 'delta', render: show },
+                      ]}
+                    />
+                  </>
+                )}
+                {!report.indicators && !report.criteria && !report.assessment_reason && (
+                  <Empty description={active ? status(job) : 'Нет рассчитанных показателей'} />
+                )}
+              </Flex>
+            ) : (
+              empty
+            ),
+          },
+        ]}
+      />
+    </div>
   );
 }
 
 export default function Experiments() {
   const [route, setRoute] = useState(location.hash.slice(1));
-  const [eid, tid, jid] = route.split('/');
+  const [eid, tid] = route.split('/');
   const [tasks, setTasks] = useState<Task[]>([]);
   const [items, setItems] = useState<Experiment[]>([]);
   const [editor, setEditor] = useState<Partial<Experiment>>();
@@ -677,8 +874,11 @@ export default function Experiments() {
   return (
     <Layout className="app-layout">
       <AppHeader />
-      <Layout.Content className="experiment-content" key={eid + '/' + tid}>
-        <div className={trial ? undefined : 'experiment-dashboard'}>
+      <Layout.Content
+        className={trial ? 'experiment-content task-page' : 'experiment-content'}
+        key={eid + '/' + tid}
+      >
+        <div className={trial ? 'task-shell' : 'experiment-dashboard'}>
           <Flex vertical gap={16} style={{ minWidth: 0 }}>
             <Flex justify="space-between" align="center" gap={12} wrap>
               <Breadcrumb
@@ -697,7 +897,7 @@ export default function Experiments() {
             </Flex>
             {error && <Alert type="error" message={error} />}
             {trial ? (
-              <Trial key={item.id + task.id} experiment={item.id} task={task} jobId={jid} refresh={refresh} />
+              <Trial key={item.id + task.id} experiment={item.id} task={task} refresh={refresh} />
             ) : item ? (
               <>
                 {item.description}
@@ -713,7 +913,6 @@ export default function Experiments() {
                       title: ['Город', 'Территория', 'Тип'][i],
                       render: (_: unknown, r: Row) => tasks.find((t) => t.id === r.task_id)?.[k] ?? r.task_id,
                     })),
-                    { title: 'Попытки', dataIndex: 'attempts' },
                     { title: 'Состояние и этап', render: (_, r) => status(r.latest) },
                     { title: 'Нарушения', render: (_, r) => r.latest?.violations ?? '—' },
                     {
@@ -743,7 +942,7 @@ export default function Experiments() {
                     },
                     { title: 'Создан', dataIndex: 'created', render: date },
                     { title: 'Обработано задач', render: (_, e) => progress(e) },
-                    { title: 'Активные попытки', dataIndex: 'active' },
+                    { title: 'Активные расчёты', dataIndex: 'active' },
                     {
                       title: 'Действия',
                       render: (_, e) => (
@@ -753,7 +952,7 @@ export default function Experiments() {
                           </Button>
                           <Popconfirm
                             title="Удалить эксперимент?"
-                            description="Все попытки, решения и отчёты будут удалены безвозвратно."
+                            description="Все решения и отчёты будут удалены безвозвратно."
                             okText="Удалить"
                             okButtonProps={{ danger: true }}
                             onConfirm={() =>

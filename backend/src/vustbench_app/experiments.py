@@ -161,6 +161,8 @@ class Experiments:
                 status TEXT, stage TEXT, created TEXT, started TEXT, ended TEXT, error TEXT,
                 solution TEXT, snapshot TEXT, result TEXT, violations INTEGER, UNIQUE(experiment,token))""")
             db.execute("CREATE INDEX IF NOT EXISTS history ON jobs(experiment,task)")
+            if "revision" not in {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}:
+                db.execute("ALTER TABLE jobs ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
 
     def run(self, identifier):
         def stage(name):
@@ -226,7 +228,13 @@ class Experiments:
                 if (self.settings.data_dir / city["layers"]["blocks"]).resolve() != (
                         self.settings.data_dir / "blocks.geojson").resolve():
                     raise ValueError("Город задания не совпадает с моделью расчёта.")
-                result.update(assess_project(self.scenarios, task, result["normalized"], stage))
+                def publish(rows):
+                    with self.transaction() as db:
+                        db.execute("""UPDATE jobs SET revision=revision+1,
+                                      result=json_set(result,'$.indicators',json(?))
+                                      WHERE id=? AND status='running'""", (encode(rows), identifier))
+
+                result.update(assess_project(self.scenarios, task, result["normalized"], stage, publish))
             with self.transaction() as db:
                 db.execute("UPDATE jobs SET status='completed',stage=NULL,ended=?,result=? WHERE id=?",
                            (now(), encode(result), identifier))
@@ -325,8 +333,8 @@ class Experiments:
             return json.loads(row[0])
 
         def history(db, key, tid):
-            return [dict(r) for r in db.execute("""SELECT id,status,stage,created,started,ended,error,violations
-                    FROM jobs WHERE experiment=? AND task=? ORDER BY rowid DESC""", (key, tid))]
+            return [dict(r) for r in db.execute("""SELECT id,status,stage,created,started,ended,error,violations,revision
+                    FROM jobs WHERE experiment=? AND task=? ORDER BY rowid DESC LIMIT 1""", (key, tid))]
 
         def summary(db, item):
             rows = []
@@ -427,16 +435,22 @@ class Experiments:
             identifier = uuid4().hex
             with self.transaction() as db:
                 member(db, experiment_id, task_id)
-                inserted = db.execute("""INSERT INTO jobs(id,experiment,task,token,signature,status,created,solution,snapshot)
-                    VALUES(?,?,?,?,?,'queued',?,?,?) ON CONFLICT(experiment,token) DO NOTHING""",
-                    (identifier, experiment_id, task_id, token, signature, now(), encode(body.solution), encode(snapshot)))
-                if not inserted.rowcount:
-                    previous = db.execute("SELECT id,signature FROM jobs WHERE experiment=? AND token=?",
-                                          (experiment_id, token)).fetchone()
+                # Check the token again under the write lock before replacing anything.
+                previous = db.execute("SELECT id,signature FROM jobs WHERE experiment=? AND token=?",
+                                      (experiment_id, token)).fetchone()
+                if not previous:
+                    if db.execute("""SELECT 1 FROM jobs WHERE experiment=? AND task=?
+                                     AND status IN ('queued','running')""", (experiment_id, task_id)).fetchone():
+                        raise HTTPException(409, "Дождитесь завершения расчёта")
+                    db.execute("DELETE FROM jobs WHERE experiment=? AND task=?", (experiment_id, task_id))
+                    db.execute("""INSERT INTO jobs(id,experiment,task,token,signature,status,created,solution,snapshot)
+                        VALUES(?,?,?,?,?,'queued',?,?,?)""",
+                        (identifier, experiment_id, task_id, token, signature, now(), encode(body.solution), encode(snapshot)))
+                else:
                     if signature != previous["signature"]:
                         raise HTTPException(409, "Ключ уже использован")
                     identifier = previous["id"]
-            if inserted.rowcount:
+            if not previous:
                 self.pool.submit(self.run, identifier)
             return evaluation(identifier)
 
@@ -449,7 +463,7 @@ class Experiments:
 
         @router.get("/evaluations/{evaluation_id}")
         def evaluation(evaluation_id: str):
-            item = dict(field(evaluation_id, "id,experiment,task,status,stage,created,started,ended,error,violations"))
+            item = dict(field(evaluation_id, "id,experiment,task,status,stage,created,started,ended,error,violations,revision"))
             url = "/api/evaluations/" + evaluation_id
             return dict(**item, poll_url=url, result_url=url + "/result" if item["violations"] is not None else None)
 
@@ -474,9 +488,28 @@ class Experiments:
         app.include_router(router)
 
 
-def assess_project(store, task, normalized, stage):
+def assess_project(store, task, normalized, stage, publish=None):
     """Project-3 evaluates construction against the original zoning and network."""
     assignment = store.create_assignment("city", task["block_ids"], generation=True, management_version="project-3")
+    if publish:
+        models = read(store.root / "assignments" / assignment["id"] / "models.json")
+        rows = [dict(id=item["id"], name=item["name"], unit=item["unit"], service=item.get("service"),
+                     baseline=None, scenario=None, delta=None, pending=["baseline", "scenario"])
+                for item in models["comparison"]["inputs"]]
+        publish(rows)
+
+    def update(side, kind, value):
+        changed = False
+        for row in rows:
+            if row["service"] != kind or side not in row["pending"]:
+                continue
+            row[side] = value
+            row["pending"].remove(side)
+            if row["baseline"] is not None and row["scenario"] is not None:
+                row["delta"] = row["scenario"] - row["baseline"]
+            changed = True
+        if changed:
+            publish(rows)
     uploaded = {}
     for role in ("buildings", "services"):
         features = []
@@ -489,7 +522,7 @@ def assess_project(store, task, normalized, stage):
                 features.append(dict(feature, properties=props, id=f"{role}:{len(features)}"))
         uploaded[role] = encode(dict(type="FeatureCollection", features=features)).encode()
     scenario = store.calculate(assignment["id"], assignment["version"], task["id"], uploaded,
-                               experiment_stage=stage)
+                               experiment_stage=stage, on_indicator=update if publish else None)
     stage("criteria")
     detail = block_assessment.details(store.result_file(scenario["id"]), scenario, "scope:project")
     return dict(scenario_id=scenario["id"], indicators=detail["indicators"],

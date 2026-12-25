@@ -286,10 +286,18 @@ def _building_layers(before, after, building_inputs, impact_index):
     return building_layers
 
 
+def project_service_value(counts, ids):
+    """Aggregate demand over the project, not the wider impact contour."""
+    local = counts.reindex(ids, fill_value=0)
+    totals = local[["demand", "supplied"]].sum(min_count=max(1, len(local)))
+    ratio = totals.supplied / totals.demand if totals.demand > 0 else None
+    return float(ratio) if pd.notna(ratio) else None
+
+
 def calculate_scenario(city, selected, contour, passport, profile, support_model, norms, baseline_services,
                        baseline_graphs, inputs, indicator_definitions, *, is_synthetic, land_evaluator=None,
                        cached_totals=None, baseline_calculator=None, project_calculator=None, service_errors=None, zoning=None, pilot_land=None,
-                       connectivity_evaluator=None, on_criteria=None):
+                       connectivity_evaluator=None, on_criteria=None, on_indicator=None):
     blocks = city.blocks
     contour_index = contour.index
     metric_crs = selected.estimate_utm_crs()
@@ -383,11 +391,15 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
         if modular:
             sources = providers.setdefault("scenario" if is_project else "baseline", {})
             trace = dict(project_ids=selected.index, providers=sources)
+            if on_indicator:
+                def publish(kind, counts, side="scenario" if is_project else "baseline"):
+                    on_indicator(side, kind, project_service_value(counts, selected.index))
         if quarterly:
             service_totals, service_blocks, reasons = block_provision.scenario_counts(
                 buildings, layers, needed_norms, graphs.get("walk"), blocks, contour_index,
                 compute=project_calculator, base_graph=graphs.get("walk") is baseline_graphs.get("walk"),
-                service_errors=service_errors, block_inputs=counts_by_kind, missing_reason=missing, **trace,
+                service_errors=service_errors, block_inputs=counts_by_kind, missing_reason=missing,
+                on_counts=publish if modular and on_indicator else None, **trace,
             )
         else:
             cache = (reuse_unchanged if same_demand else None) if is_project else cached_totals
@@ -395,7 +407,8 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
                 buildings, layers, needed_norms, graphs.get("walk"), scope, contour_index,
                 cached_totals=cache, service_errors=service_errors, block_inputs=counts_by_kind,
                 building_inputs=detail, missing_reason=missing,
-                calculator=project_calculator if is_project else baseline_calculator, **trace,
+                calculator=project_calculator if is_project else baseline_calculator,
+                on_counts=publish if modular and on_indicator else None, **trace,
             )
         if counts_by_kind and profile.get("generation"):
             for kind, counts in counts_by_kind.items():
@@ -408,6 +421,8 @@ def calculate_scenario(city, selected, contour, passport, profile, support_model
         if city_model:
             access_layers = {k: v for k, v in layers.items() if k in access_types}
             for kind, counts in spb_pilot.access_counts(buildings, access_layers, graphs, city_model["calibration"], **trace):
+                if modular and on_indicator:
+                    publish(kind, counts)
                 facts = counts.reindex(blocks.index, fill_value=0)
                 counts_by_kind[kind] = facts
                 local = facts.loc[contour_index]

@@ -1,5 +1,5 @@
 ﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Divider, Drawer, Flex, Grid, Layout, Segmented, Space, Spin, Tabs, Typography } from 'antd';
+import { Alert, Button, Divider, Drawer, Flex, Grid, Layout, Menu, Segmented, Space, Spin, Tabs, Typography } from 'antd';
 import { AppstoreOutlined, BarChartOutlined, DashboardOutlined, EnvironmentOutlined, LogoutOutlined, TableOutlined } from '@ant-design/icons';
 import CityMap from './CityMap';
 import IndicatorPanel from './IndicatorPanel';
@@ -26,7 +26,11 @@ export function AppHeader({city=false, scenario, children}: {
     </Flex>
     <Space>
       {children}
-      <Button href={city ? '#' : '#city'}>{city ? 'Эксперименты' : 'Сценарии и показатели'}</Button>
+      <Menu mode="horizontal" selectedKeys={[city ? 'city' : 'experiments']} disabledOverflow
+        items={[
+          { key:'experiments', label:<a href="#">Эксперименты</a> },
+          { key:'city', label:<a href="#city">Сценарии и показатели</a> },
+        ]}/>
     </Space>
   </Layout.Header>;
 }

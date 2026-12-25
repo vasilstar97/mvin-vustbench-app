@@ -119,7 +119,7 @@ def provision_values(counts):
 
 def service_provision(buildings, services, norms, graph, contour_ids, block_ids, *, missing_reason=None,
                       cached_totals=None, service_errors=None, block_inputs=None, building_inputs=None, calculator=None,
-                      project_ids=(), providers=None):
+                      project_ids=(), providers=None, on_counts=None):
     """Reuse building-level counts only before selecting the assessment contour."""
     territory, blocks, reasons = {}, {}, {}
     member = buildings.block_id
@@ -151,6 +151,8 @@ def service_provision(buildings, services, norms, graph, contour_ids, block_ids,
         grouped = totals.groupby(member)[["demand", "supplied"]].sum()
         if block_inputs is not None:
             block_inputs[kind] = grouped
+        if on_counts:
+            on_counts(kind, grouped)
         by_block = grouped.reindex(block_ids, fill_value=0)
         blocks[kind] = by_block["supplied"].div(by_block["demand"].where(by_block["demand"] > 0))
         if not total.demand:
